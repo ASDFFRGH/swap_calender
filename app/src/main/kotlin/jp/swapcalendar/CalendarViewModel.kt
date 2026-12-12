@@ -159,6 +159,8 @@ class CalendarViewModel @Inject constructor(
         }
     }
 
+    fun clearPairFilter() { selectedPairs.value = emptySet() }
+
     fun openSettings() { settingsOpen.value = true }
     fun closeSettings() { settingsOpen.value = false }
     fun dismissUpdate() { updateInfo.value = null }

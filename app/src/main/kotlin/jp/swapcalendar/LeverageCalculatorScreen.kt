@@ -1,24 +1,28 @@
 package jp.swapcalendar
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,8 +34,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import jp.swapcalendar.data.PositionSide
 import java.math.BigDecimal
@@ -99,60 +106,81 @@ internal fun LeverageCalculatorScreen(
     }
 
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("複数通貨ペアの保有数量と含み損益から、口座全体のレバレッジと追加保有可能数量を計算します。")
-        ExposedDropdownMenuBox(expanded = pairMenuOpen, onExpandedChange = { pairMenuOpen = it && symbols.isNotEmpty() }) {
-            OutlinedTextField(
-                value = selectedSymbol.orEmpty(),
-                onValueChange = {},
-                readOnly = true,
-                enabled = symbols.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                label = { Text("通貨ペア") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(pairMenuOpen) },
-            )
-            ExposedDropdownMenu(expanded = pairMenuOpen, onDismissRequest = { pairMenuOpen = false }) {
-                symbols.forEach { symbol ->
-                    DropdownMenuItem(
-                        text = { Text(symbol) },
-                        onClick = {
-                            viewModel.select(symbol)
-                            pairMenuOpen = false
-                        },
+        val needsRates = selectedSymbol != null && (baseJpyRate == null || missingRates.isNotEmpty())
+        val instruction = when {
+            symbols.isEmpty() -> "「設定」で表示する通貨ペアを選んでください。"
+            state.loading && needsRates -> "為替レートを取得中です。"
+            missingRates.any { it !in visibleSymbols } -> "保有ポジションの円換算レートを取得してください。"
+            missingRates.isNotEmpty() -> "円換算レートを取得してください（${missingRates.joinToString("・")}）。"
+            baseJpyRate == null -> "為替相場を更新してください。"
+            state.deposit.isBlank() || state.targetLeverage.isBlank() -> "入金額と目標レバレッジを入力すると計算結果が表示されます。"
+            else -> "入金額、含み損益、目標レバレッジを確認してください。"
+        }
+        AccountSummary(
+            calculation = calculation,
+            selectedSymbol = selectedSymbol,
+            instruction = instruction,
+            refresh = if (needsRates && !state.loading) viewModel::refresh else null,
+        )
+
+        CalculationInputs(state, viewModel)
+
+        OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("通貨ペアと保有状況", style = MaterialTheme.typography.titleMedium)
+                ExposedDropdownMenuBox(expanded = pairMenuOpen, onExpandedChange = { pairMenuOpen = it && symbols.isNotEmpty() }) {
+                    OutlinedTextField(
+                        value = selectedSymbol.orEmpty(),
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = symbols.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                        label = { Text("追加対象の通貨ペア") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(pairMenuOpen) },
+                        singleLine = true,
                     )
+                    ExposedDropdownMenu(expanded = pairMenuOpen, onDismissRequest = { pairMenuOpen = false }) {
+                        symbols.forEach { symbol ->
+                            DropdownMenuItem(
+                                text = { Text(symbol) },
+                                onClick = {
+                                    viewModel.select(symbol)
+                                    pairMenuOpen = false
+                                },
+                            )
+                        }
+                    }
                 }
-            }
-        }
-        MoneyInput(state.deposit, { viewModel.setDeposit(it) }, "現在の入金額")
-        if (state.unrealizedLoss.isNotBlank()) {
-            MoneyInput(state.unrealizedLoss, { viewModel.setUnrealizedLoss(it) }, "旧入力の含み損（口座全体）")
-        }
-        selectedSymbol?.let { symbol ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("$symbol の保有状況", fontWeight = FontWeight.Bold)
+                selectedSymbol?.let { symbol ->
                     HoldingEditRow(symbol, selectedQuantity, selectedSide) { editingSymbol = symbol }
                     OutlinedTextField(
                         value = state.unrealizedPnls[symbol] ?: "",
                         onValueChange = { viewModel.setUnrealizedPnl(symbol, signedDecimalInput(it)) },
-                        modifier = Modifier.fillMaxWidth(), label = { Text("含み損益（損失はマイナス）") }, suffix = { Text("円") },
-                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("含み損益") },
+                        suffix = { Text("円") },
+                        supportingText = { Text("損失はマイナスで入力") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     )
                 }
             }
         }
-        if (visibleHoldings.isNotEmpty()) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("保有ポジション（${visibleHoldings.size}通貨ペア）", fontWeight = FontWeight.Bold)
-                    visibleHoldings.forEach { (symbol, quantity) ->
+
+        if (visibleHoldings.keys.any { it != selectedSymbol }) {
+            OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("保有ポジション", style = MaterialTheme.typography.titleMedium)
+                    visibleHoldings.entries.forEachIndexed { index, (symbol, quantity) ->
+                        if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         val pnl = state.unrealizedPnls[symbol]?.toBigDecimalOrNull() ?: BigDecimal.ZERO
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(symbol, fontWeight = FontWeight.Bold)
-                                Text("${formatHoldingQuantity(symbol, quantity)} / 含み損益 ${"%,.0f".format(pnl)}円")
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(symbol, style = MaterialTheme.typography.titleMedium)
+                                Text("${formatHoldingQuantity(symbol, quantity)}・含み損益 ${formatYen(pnl)}", style = MaterialTheme.typography.bodyMedium)
                             }
                             TextButton(onClick = { editingSymbol = symbol }) { Text("編集") }
                         }
@@ -160,83 +188,161 @@ internal fun LeverageCalculatorScreen(
                 }
             }
         }
-        OutlinedTextField(
-            value = state.targetLeverage,
-            onValueChange = { viewModel.setTargetLeverage(decimalInput(it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("目標レバレッジ") },
-            suffix = { Text("倍") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        )
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("計算結果", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (calculation != null) {
-                    Text("現在レバレッジ: ${calculation.currentLeverage.stripTrailingZeros().toPlainString()}倍", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("有効資産: ${"%,.0f".format(calculation.effectiveEquity)}円")
-                    Text("現在の総保有額: ${"%,.0f".format(calculation.totalExposure)}円")
-                    Text("目標までの追加保有余力: ${"%,.0f".format(calculation.remainingExposure)}円")
-                    Text("$selectedSymbol の追加可能数量: ${"%,d".format(calculation.additionalQuantity)}通貨", fontWeight = FontWeight.Bold)
-                    val totalQuantity = selectedQuantity.toBigInteger() + calculation.additionalQuantity.toBigInteger()
-                    Text("追加後合計: ${"%,d".format(totalQuantity)}通貨")
-                    lossCut?.let { estimate ->
-                        Text(
-                            "${selectedSymbol}のみが変動した場合の推定ロスカットレート: ${formatRate(estimate.triggerRate)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        Text(
-                            if (selectedSide == PositionSide.BUY) {
-                                "現在値から約 ${formatRate(estimate.rateDistance)} 下落"
-                            } else {
-                                "現在値から約 ${formatRate(estimate.rateDistance)} 上昇"
-                            },
-                        )
-                        Text("ロスカットまでの追加損失余力: ${"%,.0f".format(estimate.lossAllowance)}円")
+
+        if (calculation != null && selectedSymbol != null) {
+            OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${selectedSymbol} の追加保有", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ResultMetric("目標までの余力", formatYen(calculation.remainingExposure), Modifier.weight(1f))
+                        val total = selectedQuantity.toBigInteger() + calculation.additionalQuantity.toBigInteger()
+                        ResultMetric("追加後の数量", "${"%,d".format(total)} ${selectedSymbol.substringBefore('/')}", Modifier.weight(1f))
                     }
-                } else {
-                    Text(when {
-                        symbols.isEmpty() -> "「設定」で表示する通貨ペアを選んでください。"
-                        missingRates.any { it !in visibleSymbols } -> "保有ポジションの円換算レートを取得してください。"
-                        missingRates.isNotEmpty() -> "円換算レートを取得してください（${missingRates.joinToString("・")}）。"
-                        baseJpyRate == null -> "為替相場を更新してください。"
-                        state.deposit.isBlank() || state.targetLeverage.isBlank() -> "入金額と目標レバレッジを入力してください。"
-                        else -> "入金額、含み損益、目標レバレッジを確認してください。"
-                    })
+                    lossCut?.let { estimate ->
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text("推定ロスカットレート", style = MaterialTheme.typography.labelLarge)
+                        Text(formatRate(estimate.triggerRate), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.error)
+                        val direction = if (selectedSide == PositionSide.BUY) "下落" else "上昇"
+                        Text("現在値から約 ${formatRate(estimate.rateDistance)} $direction", style = MaterialTheme.typography.bodyMedium)
+                        Text("追加損失余力 ${formatYen(estimate.lossAllowance)}", style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
         }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("取得時点の為替相場", fontWeight = FontWeight.Bold)
-                selectedRate?.let { Text("${it.symbol}: Bid ${it.bid.toPlainString()} / Ask ${it.ask.toPlainString()}") }
-                baseJpyRate?.let { Text("円換算レート: 1 $baseCurrency = ${it.stripTrailingZeros().toPlainString()}円（Bid/Ask中間値）") }
-                state.fetchedAt?.let { Text("取得日時: ${formatRateTimestamp(it)}", style = MaterialTheme.typography.bodySmall) }
-                state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Button(onClick = viewModel::refresh, enabled = !state.loading, modifier = Modifier.fillMaxWidth()) {
+
+        OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("為替相場", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (state.loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text(if (state.loading) " 取得中" else "為替相場を更新")
+                    TextButton(onClick = viewModel::refresh, enabled = !state.loading) { Text(if (state.loading) "取得中" else "更新") }
                 }
+                selectedRate?.let {
+                    Text("${it.symbol}　Bid ${it.bid.toPlainString()} / Ask ${it.ask.toPlainString()}", style = MaterialTheme.typography.bodyMedium)
+                }
+                baseJpyRate?.let {
+                    Text("1 $baseCurrency = ${it.stripTrailingZeros().toPlainString()}円（Bid / Ask の中間値）", style = MaterialTheme.typography.bodyMedium)
+                }
+                state.fetchedAt?.let {
+                    Text("取得日時 ${formatRateTimestamp(it)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                state.message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
             }
         }
-        Text("有効資産は入金額と全ポジションの含み損益から、総保有額は各基準通貨の円換算額から算出します。追加可能数量は目標レバレッジまでの余力を選択通貨の円換算レートで割り、1通貨未満を切り捨てます。ロスカットは個人口座の維持証拠金率4%・維持率50%を前提に、選択した通貨ペアだけが変動する場合の概算です。", style = MaterialTheme.typography.bodySmall)
+        Text(
+            "有効資産は入金額と全ポジションの損益をもとに算出します。追加可能数量は目標までの余力を円換算レートで割り、1通貨未満を切り捨てます。ロスカットは維持証拠金率4%・維持率50%を前提に、対象ペアだけが変動する場合の概算です。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
 @Composable
-private fun MoneyInput(value: String, onChange: (String) -> Unit, label: String) {
+private fun AccountSummary(calculation: PortfolioCalculation?, selectedSymbol: String?, instruction: String, refresh: (() -> Unit)?) {
+    val colors = MaterialTheme.colorScheme
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (calculation != null && selectedSymbol != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ResultMetric(
+                        "現在レバレッジ",
+                        "${calculation.currentLeverage.stripTrailingZeros().toPlainString()}倍",
+                        Modifier.weight(1f),
+                        prominent = true,
+                    )
+                    ResultMetric(
+                        "追加可能数量",
+                        "%,d".format(calculation.additionalQuantity),
+                        Modifier.weight(1.2f),
+                        prominent = true,
+                        unit = selectedSymbol.substringBefore('/'),
+                    )
+                }
+                HorizontalDivider(color = colors.onPrimaryContainer.copy(alpha = 0.16f))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ResultMetric("有効資産", formatYen(calculation.effectiveEquity), Modifier.weight(1f))
+                    ResultMetric("総保有額", formatYen(calculation.totalExposure), Modifier.weight(1.2f))
+                }
+            } else {
+                Text("計算結果", style = MaterialTheme.typography.titleMedium)
+                Text(instruction, style = MaterialTheme.typography.bodyMedium)
+                refresh?.let { TextButton(onClick = it) { Text("為替相場を更新") } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResultMetric(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    prominent: Boolean = false,
+    unit: String? = null,
+) {
+    val typography = MaterialTheme.typography
+    val amount = buildAnnotatedString {
+        append(value)
+        if (unit != null) withStyle(SpanStyle(fontSize = typography.labelLarge.fontSize)) { append(" $unit") }
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, style = typography.labelMedium)
+        Text(amount, style = if (prominent) typography.headlineSmall else typography.titleMedium)
+    }
+}
+
+@Composable
+private fun CalculationInputs(state: LeverageUiState, viewModel: LeverageViewModel) {
+    OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("計算条件", style = MaterialTheme.typography.titleMedium)
+            val deposit: @Composable (Modifier) -> Unit = { modifier -> MoneyInput(state.deposit, viewModel::setDeposit, "入金額", modifier = modifier) }
+            val target: @Composable (Modifier) -> Unit = { modifier ->
+                MoneyInput(state.targetLeverage, viewModel::setTargetLeverage, "目標レバレッジ", unit = "倍", modifier = modifier)
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth >= 310.dp && LocalDensity.current.fontScale <= 1.2f) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        deposit(Modifier.weight(1f))
+                        target(Modifier.weight(1f))
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        deposit(Modifier.fillMaxWidth())
+                        target(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            if (state.unrealizedLoss.isNotBlank()) {
+                MoneyInput(state.unrealizedLoss, viewModel::setUnrealizedLoss, "旧入力の含み損（口座全体）", Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoneyInput(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    unit: String = "円",
+) {
     OutlinedTextField(
         value = value,
         onValueChange = { onChange(decimalInput(it)) },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         label = { Text(label) },
-        suffix = { Text("円") },
+        suffix = { Text(unit) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
     )
 }
+
+private fun formatYen(value: BigDecimal) = "${"%,.0f".format(value)}円"
 
 private fun decimalInput(value: String): String = value.filter { it.isDigit() || it == '.' }
 private fun signedDecimalInput(value: String): String = value.filterIndexed { index, char -> char.isDigit() || char == '.' || (char == '-' && index == 0) }

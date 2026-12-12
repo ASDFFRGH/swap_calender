@@ -143,7 +143,7 @@ internal fun HoldingEditorDialog(
     )
 }
 
-private val PositionSide.holdingLabel: String get() = when (this) {
+internal val PositionSide.holdingLabel: String get() = when (this) {
     PositionSide.BUY -> "買い"
     PositionSide.SELL -> "売り"
 }
