@@ -36,14 +36,29 @@ data class Holding(val quantity: Long, val side: PositionSide)
 @Serializable
 data class PairSettings(
     val order: List<String> = emptyList(),
-    val hidden: Set<String> = emptySet(),
+    val visibilityOverrides: Map<String, Boolean> = emptyMap(),
     val quantities: Map<String, Long> = emptyMap(),
     val sides: Map<String, PositionSide> = emptyMap(),
     val heldOn: Map<String, String> = emptyMap(),
     val closedHoldings: List<ClosedHolding> = emptyList(),
 ) {
+    companion object {
+        internal val defaultVisibleSymbols = setOf("MXN/JPY", "TRY/JPY")
+    }
+
     fun orderedSymbols(available: List<String>): List<String> =
         order.filter(available::contains) + available.filterNot(order::contains)
+
+    fun isVisible(symbol: String): Boolean = visibilityOverrides[symbol] ?: (symbol in defaultVisibleSymbols)
+
+    internal fun withHolding(symbol: String, quantity: Long, side: PositionSide, today: LocalDate): PairSettings {
+        require(quantity >= 0)
+        if (quantity == 0L) return copy(quantities = quantities - symbol, heldOn = heldOn - symbol)
+
+        // Older holdings may have no start date and apply to all past dates until one is set.
+        val starts = if (symbol in quantities || symbol in heldOn) heldOn else heldOn + (symbol to today.toString())
+        return copy(quantities = quantities + (symbol to quantity), sides = sides + (symbol to side), heldOn = starts)
+    }
 
     fun holdingsOn(symbol: String, date: LocalDate): List<Holding> = buildList {
         closedHoldings.filter { it.symbol == symbol &&
@@ -74,38 +89,23 @@ class PairSettingsStore @Inject constructor(@ApplicationContext private val cont
         }
 
     suspend fun setVisible(symbol: String, visible: Boolean) = update { current ->
-        current.copy(hidden = current.hidden.toMutableSet().apply {
-            if (visible) remove(symbol) else add(symbol)
-        })
+        current.copy(visibilityOverrides = current.visibilityOverrides + (symbol to visible))
     }
 
     suspend fun move(symbol: String, offset: Int, available: List<String>) = update { current ->
         val order = current.orderedSymbols(available).toMutableList()
         val from = order.indexOf(symbol)
+        if (from < 0) return@update current
         val to = (from + offset).coerceIn(0, order.lastIndex)
-        if (from >= 0 && from != to) {
+        if (from != to) {
             order.removeAt(from)
             order.add(to, symbol)
         }
         current.copy(order = order)
     }
 
-    suspend fun setQuantity(symbol: String, quantity: Long) = update { current ->
-        current.copy(
-            quantities = current.quantities.toMutableMap().apply {
-                if (quantity <= 0) remove(symbol) else put(symbol, quantity)
-            },
-            heldOn = current.heldOn.toMutableMap().apply {
-                if (quantity <= 0) remove(symbol)
-                else if (current.quantities[symbol] == null && this[symbol] == null) {
-                    put(symbol, LocalDate.now(ZoneId.of("Asia/Tokyo")).toString())
-                }
-            },
-        )
-    }
-
-    suspend fun setSide(symbol: String, side: PositionSide) = update { current ->
-        current.copy(sides = current.sides + (symbol to side))
+    suspend fun saveHolding(symbol: String, quantity: Long, side: PositionSide) = update { current ->
+        current.withHolding(symbol, quantity, side, LocalDate.now(ZoneId.of("Asia/Tokyo")))
     }
 
     suspend fun setHeldOn(symbol: String, date: LocalDate) = update { current ->

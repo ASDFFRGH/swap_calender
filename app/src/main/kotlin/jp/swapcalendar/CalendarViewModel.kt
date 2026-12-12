@@ -17,11 +17,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.math.BigDecimal
+import java.math.BigInteger
 import java.math.RoundingMode
 import javax.inject.Inject
 
@@ -37,26 +39,33 @@ data class CalendarUiState(
     val pairSettings: PairSettings = PairSettings(),
     val settingsOpen: Boolean = false,
     val updateInfo: UpdateInfo? = null,
+    val catalogSymbols: List<String> = emptyList(),
 ) {
     val symbols: List<String> get() = pairSettings
         .orderedSymbols(rows.map { it.symbol }.distinct())
         .sortedByDescending { quantity(it) > 0 }
+    val visibleSymbols: List<String> get() = symbols.filter(pairSettings::isVisible)
     val visibleRows: List<SwapPointRow> get() {
-        val order = symbols.withIndex().associate { it.value to it.index }
+        val order = visibleSymbols.withIndex().associate { it.value to it.index }
+        val selection = selectedPairs.intersect(order.keys)
         return rows.asSequence()
-            .filterNot { it.symbol in pairSettings.hidden }
-            .filter { selectedPairs.isEmpty() || it.symbol in selectedPairs }
-            .sortedWith(compareBy<SwapPointRow> { it.tradeDate }.thenBy { order[it.symbol] ?: Int.MAX_VALUE })
+            .filter { it.symbol in order && (selection.isEmpty() || it.symbol in selection) }
+            .sortedWith(compareBy<SwapPointRow> { it.tradeDate }.thenBy { order.getValue(it.symbol) })
             .toList()
     }
     val heldRows: List<SwapPointRow> get() = rows.filter { holdingsOn(it).isNotEmpty() }
-    val heldSymbols: List<String> get() = symbols.filter { quantity(it) > 0 }
     val selectedRows: List<SwapPointRow> get() = visibleRows.filter { it.tradeDate == selectedDate?.toString() }
+
+    fun settingsSymbols(rateSymbols: List<String> = emptyList()): List<String> {
+        val available = PairSettings.defaultVisibleSymbols + symbols + catalogSymbols + rateSymbols
+        val saved = pairSettings.quantities.keys + pairSettings.closedHoldings.map { it.symbol } + pairSettings.visibilityOverrides.keys
+        return pairSettings.orderedSymbols((available + saved).toList())
+    }
 
     fun quantity(symbol: String): Long = pairSettings.quantities[symbol] ?: 0L
     fun side(symbol: String): PositionSide = pairSettings.sides[symbol] ?: PositionSide.BUY
     fun holdingsOn(row: SwapPointRow) = pairSettings.holdingsOn(row.symbol, LocalDate.parse(row.tradeDate))
-    fun estimatedSwap(row: SwapPointRow): Long? {
+    fun estimatedSwap(row: SwapPointRow): BigInteger? {
         val holdings = holdingsOn(row)
         if (holdings.isEmpty()) return null
         return holdings.sumOf { holding ->
@@ -67,24 +76,24 @@ data class CalendarUiState(
             value.multiply(BigDecimal.valueOf(holding.quantity))
                 .divide(BigDecimal("10000"))
                 .setScale(0, RoundingMode.FLOOR)
-                .longValueExact()
+                .toBigIntegerExact()
         }
     }
 
-    fun estimatedDailySwap(rows: List<SwapPointRow>): Long? {
+    fun estimatedDailySwap(rows: List<SwapPointRow>): BigInteger? {
         val heldRows = rows.filter { holdingsOn(it).isNotEmpty() }
         if (heldRows.isEmpty()) return null
         val estimates = heldRows.map { estimatedSwap(it) }
         if (estimates.any { it == null }) return null
-        return estimates.filterNotNull().sum()
+        return estimates.filterNotNull().sumOf { it }
     }
 
-    fun estimatedMonthlySwap(): Long? {
+    fun estimatedMonthlySwap(): BigInteger? {
         if (heldRows.isEmpty()) return null
         val publishedDays = heldRows.groupBy { it.tradeDate }
             .values
             .mapNotNull(::estimatedDailySwap)
-        return publishedDays.takeIf(List<Long>::isNotEmpty)?.sum()
+        return publishedDays.takeIf { it.isNotEmpty() }?.sumOf { it }
     }
 }
 
@@ -109,7 +118,7 @@ class CalendarViewModel @Inject constructor(
     private val cached = month.flatMapLatest { repository.observeMonth(it.toString()) }
     private val selection = combine(month, cached, selectedDate, selectedPairs, ::Selection)
     private val preferences = combine(settingsStore.settings, settingsOpen, updateInfo, ::Preferences)
-    private val configuration = combine(selection, preferences, ::Configuration)
+    private val configuration = combine(selection, preferences, repository.observeSymbols(), ::Configuration)
     val uiState: StateFlow<CalendarUiState> = combine(configuration, refreshing, message) { configuration, isRefreshing, currentMessage ->
         val selection = configuration.selection
         CalendarUiState(
@@ -124,6 +133,7 @@ class CalendarViewModel @Inject constructor(
             pairSettings = configuration.preferences.settings,
             settingsOpen = configuration.preferences.settingsOpen,
             updateInfo = configuration.preferences.updateInfo,
+            catalogSymbols = configuration.catalogSymbols,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarUiState(initialMonth))
 
@@ -153,17 +163,16 @@ class CalendarViewModel @Inject constructor(
     fun closeSettings() { settingsOpen.value = false }
     fun dismissUpdate() { updateInfo.value = null }
     fun setPairVisible(symbol: String, visible: Boolean) {
-        viewModelScope.launch { settingsStore.setVisible(symbol, visible) }
+        viewModelScope.launch {
+            settingsStore.setVisible(symbol, visible)
+            if (!visible) selectedPairs.update { it - symbol }
+        }
     }
-    fun movePair(symbol: String, offset: Int) {
-        viewModelScope.launch { settingsStore.move(symbol, offset, uiState.value.symbols) }
+    fun movePair(symbol: String, offset: Int, available: List<String>) {
+        viewModelScope.launch { settingsStore.move(symbol, offset, available) }
     }
-    fun setQuantity(symbol: String, input: String) {
-        val quantity = input.filter(Char::isDigit).toLongOrNull() ?: 0L
-        viewModelScope.launch { settingsStore.setQuantity(symbol, quantity) }
-    }
-    fun setSide(symbol: String, side: PositionSide) {
-        viewModelScope.launch { settingsStore.setSide(symbol, side) }
+    suspend fun saveHolding(symbol: String, quantity: Long, side: PositionSide) {
+        settingsStore.saveHolding(symbol, quantity, side)
     }
     fun setHeldOn(symbol: String, date: LocalDate) {
         viewModelScope.launch { settingsStore.setHeldOn(symbol, date) }
@@ -197,6 +206,7 @@ private data class Selection(
 private data class Configuration(
     val selection: Selection,
     val preferences: Preferences,
+    val catalogSymbols: List<String>,
 )
 
 private data class Preferences(

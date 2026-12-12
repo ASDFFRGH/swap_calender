@@ -39,6 +39,9 @@ data class SwapPointRow(
 
 @Dao
 abstract class SwapDao {
+    @Query("SELECT symbol FROM currency_pairs GROUP BY symbol ORDER BY MIN(displayOrder), symbol")
+    abstract fun observeSymbols(): Flow<List<String>>
+
     @Query("""
         SELECT sp.pairId, cp.symbol, sp.tradeDate, sp.spDays, sp.buySwap, sp.sellSwap, sp.publicationState
         FROM swap_points sp JOIN currency_pairs cp ON cp.id = sp.pairId

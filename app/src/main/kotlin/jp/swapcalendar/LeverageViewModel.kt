@@ -60,13 +60,15 @@ internal fun calculatePortfolio(
     val exposure = positions.sumOf { it.exposure }
     val targetExposure = equity.multiply(targetLeverage)
     val remaining = targetExposure.subtract(exposure).max(BigDecimal.ZERO)
+    val additionalQuantity = remaining.divide(additionalBaseJpyRate, 0, RoundingMode.FLOOR)
+    if (additionalQuantity > BigDecimal.valueOf(Long.MAX_VALUE)) return null
     return PortfolioCalculation(
         effectiveEquity = equity,
         totalExposure = exposure,
         currentLeverage = exposure.divide(equity, 3, RoundingMode.HALF_UP),
         targetExposure = targetExposure,
         remainingExposure = remaining,
-        additionalQuantity = remaining.divide(additionalBaseJpyRate, 0, RoundingMode.FLOOR).longValueExact(),
+        additionalQuantity = additionalQuantity.longValueExact(),
     )
 }
 
@@ -177,13 +179,6 @@ class LeverageViewModel @Inject constructor(
     fun setUnrealizedLoss(value: String) { mutableState.value = mutableState.value.copy(unrealizedLoss = value); persist() }
     fun setTargetLeverage(value: String) { mutableState.value = mutableState.value.copy(targetLeverage = value); persist() }
     fun setSide(value: PositionSide) { mutableState.value = mutableState.value.copy(side = value); persist() }
-    fun setPositionQuantity(symbol: String, value: String) {
-        val quantity = value.filter(Char::isDigit).toLongOrNull() ?: 0L
-        viewModelScope.launch { pairSettingsStore.setQuantity(symbol, quantity) }
-    }
-    fun setPositionSide(symbol: String, value: PositionSide) {
-        viewModelScope.launch { pairSettingsStore.setSide(symbol, value) }
-    }
     fun setUnrealizedPnl(symbol: String, value: String) {
         mutableState.value = mutableState.value.copy(
             unrealizedPnls = mutableState.value.unrealizedPnls.toMutableMap().apply {
@@ -215,11 +210,8 @@ class LeverageViewModel @Inject constructor(
             mutableState.value = mutableState.value.copy(loading = true, message = null)
             runCatching { rateSource.latest() }
                 .onSuccess { snapshot ->
-                    val current = mutableState.value.selectedSymbol
                     mutableState.value = mutableState.value.copy(
                         rates = snapshot.rates,
-                        selectedSymbol = current?.takeIf { symbol -> snapshot.rates.any { it.symbol == symbol } }
-                            ?: snapshot.rates.firstOrNull()?.symbol,
                         fetchedAt = snapshot.fetchedAt,
                         loading = false,
                     )

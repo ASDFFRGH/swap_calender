@@ -10,6 +10,8 @@ data class CachedMonth(val rows: List<SwapPointRow>, val metadata: CachedMonthEn
 
 @Singleton
 class SwapRepository @Inject constructor(private val dao: SwapDao, private val api: SwapApi) {
+    fun observeSymbols(): Flow<List<String>> = dao.observeSymbols()
+
     fun observeMonth(month: String): Flow<CachedMonth> =
         combine(dao.observeMonth(month), dao.observeMetadata(month), ::CachedMonth)
 
